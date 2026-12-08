@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>DOCX Viewer & Image Extractor</title>
+<style>
+:root{color-scheme:light dark;font-family:system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+*{box-sizing:border-box}
+body{margin:0;background:#f3f5f8;color:#18202a}
+header{position:sticky;top:0;z-index:5;background:#fff;border-bottom:1px solid #dce1e8;padding:18px clamp(16px,4vw,48px);box-shadow:0 2px 8px #0000000a}
+h1{font-size:clamp(1.2rem,2.5vw,1.7rem);margin:0 0 8px}
+p{margin:6px 0 12px;color:#566273}
+.controls{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+button,.filelabel{border:0;border-radius:9px;padding:10px 14px;background:#1769d2;color:white;font:inherit;font-weight:600;cursor:pointer}
+button:disabled{opacity:.45;cursor:not-allowed}
+.filelabel{display:inline-block;background:#e6edf7;color:#18324f}
+input[type=file]{position:absolute;width:1px;height:1px;opacity:0}
+#status{font-size:.9rem;margin-top:8px}
+main{max-width:1100px;margin:24px auto;padding:0 16px 48px}
+#document{background:white;color:#20242a;padding:clamp(20px,5vw,64px);border-radius:12px;box-shadow:0 3px 18px #14233b12;min-height:180px;overflow-wrap:anywhere}
+#document img{max-width:100%;height:auto;display:block;margin:18px auto}
+#document table{border-collapse:collapse;max-width:100%;width:auto}
+#document td,#document th{border:1px solid #bbb;padding:6px}
+.image-tools{display:flex;gap:8px;flex-wrap:wrap;justify-content:center;margin:-8px 0 22px}
+.image-tools button{font-size:.85rem;padding:7px 11px}
+.placeholder{color:#7b8795;text-align:center;padding:50px 12px}
+@media(prefers-color-scheme:dark){body{background:#10151c;color:#e8edf4}header{background:#171e27;border-color:#303b49}p{color:#aab6c5}.filelabel{background:#29384b;color:#e5efff}#document{background:#1b222c;color:#e8edf4}}
+</style>
+</head>
+<body>
+<header>
+  <h1>DOCX Viewer & Image Extractor</h1>
+  <p>Choose a Word document to view its contents and save its embedded images.</p>
+  <div class="controls">
+    <label class="filelabel" for="docxFile">Choose .docx file</label>
+    <input id="docxFile" type="file" accept=".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document">
+    <button id="downloadAll" disabled>Download all images (.zip)</button>
+  </div>
+  <div id="status" role="status">Your file is processed in this browser. It is not uploaded to a server.</div>
+</header>
+<main>
+  <article id="document"><div class="placeholder">Your document will appear here.</div></article>
+</main>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/mammoth/1.8.0/mammoth.browser.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+<script>
+const fileInput = document.getElementById('docxFile');
+const docArea = document.getElementById('document');
+const status = document.getElementById('status');
+const downloadAll = document.getElementById('downloadAll');
+let extractedImages = [];
+
+function extensionFor(contentType) {
+  const map = {'image/jpeg':'jpg','image/png':'png','image/gif':'gif','image/bmp':'bmp','image/tiff':'tif','image/webp':'webp','image/svg+xml':'svg'};
+  return map[contentType] || 'bin';
+}
+function downloadBlob(blob, filename) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url; a.download = filename;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1500);
+}
+fileInput.addEventListener('change', async () => {
+  const file = fileInput.files && fileInput.files[0];
+  if (!file) return;
+  if (!file.name.toLowerCase().endsWith('.docx')) {
+    status.textContent = 'Please choose a .docx Word document.';
+    return;
+  }
+  docArea.innerHTML = '<div class="placeholder">Reading document…</div>';
+  status.textContent = 'Processing ' + file.name + '…';
+  downloadAll.disabled = true;
+  extractedImages = [];
+  try {
+    const arrayBuffer = await file.arrayBuffer();
+    const imageHandler = mammoth.images.imgElement(async image => {
+      const base64 = await image.read('base64');
+      const ext = extensionFor(image.contentType);
+      const filename = 'image-' + String(extractedImages.length + 1).padStart(2,'0') + '.' + ext;
+      const dataUrl = 'data:' + image.contentType + ';base64,' + base64;
+      extractedImages.push({filename, contentType:image.contentType, base64, dataUrl});
+      return {src:dataUrl, alt:filename};
+    });
+    const result = await mammoth.convertToHtml({arrayBuffer}, {convertImage:imageHandler});
+    // Build the output from Mammoth's generated HTML. Images are data URLs,
+    // so each image can be downloaded without re-reading the DOCX.
+    docArea.innerHTML = result.value || '<p>No readable document content found.</p>';
+    const images = [...docArea.querySelectorAll('img')];
+    images.forEach((img, index) => {
+      const image = extractedImages[index];
+      if (!image) return;
+      img.alt = image.filename;
+      const tools = document.createElement('div');
+      tools.className = 'image-tools';
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.textContent = 'Download ' + image.filename;
+      button.addEventListener('click', () => {
+        const bytes = Uint8Array.from(atob(image.base64), c => c.charCodeAt(0));
+        downloadBlob(new Blob([bytes], {type:image.contentType}), image.filename);
+      });
+      tools.appendChild(button);
+      img.insertAdjacentElement('afterend', tools);
+    });
+    downloadAll.disabled = extractedImages.length === 0;
+    status.textContent = 'Loaded ' + file.name + ' — ' + extractedImages.length + ' embedded image(s).';
+    if (result.messages && result.messages.length) {
+      console.info('DOCX conversion notes:', result.messages);
+    }
+  } catch (error) {
+    console.error(error);
+    docArea.innerHTML = '<div class="placeholder">Could not read this DOCX file. Make sure it is a valid .docx document.</div>';
+    status.textContent = 'Error: ' + (error && error.message ? error.message : 'Unable to process file.');
+  }
+});
+downloadAll.addEventListener('click', async () => {
+  if (!extractedImages.length) return;
+  try {
+    const zip = new JSZip();
+    extractedImages.forEach(image => {
+      zip.file(image.filename, image.base64, {base64:true});
+    });
+    const blob = await zip.generateAsync({type:'blob'});
+    downloadBlob(blob, 'docx-images.zip');
+  } catch (error) {
+    status.textContent = 'Could not create ZIP: ' + error.message;
+  }
+});
+</script>
+</body>
+</html>
